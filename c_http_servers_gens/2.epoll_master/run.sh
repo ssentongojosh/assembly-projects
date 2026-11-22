@@ -1,3 +1,3 @@
 cmake -B build
 cmake --build build
-./build/baseline_basic
+./build/epoll_master

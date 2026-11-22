@@ -44,10 +44,7 @@ void get_endpoint(connection *conn, client_request *request) {
   }
   int endpoint_len = (end - start) + 1;
   printf("Length of endpoint: %d\n", endpoint_len);
-  char endpoint[endpoint_len];
-  snprintf(endpoint, sizeof(endpoint), "%.*s", endpoint_len, start);
-
-  request->endpoint = endpoint;
+  request->endpoint = strndup(start, end - start);
 }
 
 void stripped_string(char character, char *string) {
@@ -105,27 +102,30 @@ void parser(connection *conn) {
   printf("Request Method: %s\n", method);
 
   if (strncmp(method, "GET ", method_len) == 0) {
-    char *http_response = "HTTP/1.1 200 OK\r\nContent-Type:text/html\r\n\r\n";
-    int bytes_sent =
-        send(conn->accepted_fd, http_response, strlen(http_response), 0);
-    if (bytes_sent == -1) {
-      perror("Response Header: ");
-    }
-
-    client_request *request = malloc(sizeof(client_request));
+    client_request *request = calloc(1, sizeof(client_request));
     request->method = method;
     get_endpoint(conn, request);
-    get_handler(request->endpoint);
-    bytes_sent = send(conn->accepted_fd, buffer, 2048, 0);
-
-    if (bytes_sent == -1) {
-      perror("SEND");
+    if (!request->endpoint) {
+      close(conn->accepted_fd);
+      free(request);
       return;
     }
+    get_handler(request->endpoint);
 
-    memset(buffer, 0, bytes_read);
+    char header[256];
+    int header_len = snprintf(header, sizeof(header),
+                              "HTTP/1.1 200 OK\r\n"
+                              "Content-Type: text/html\r\n"
+                              "Content-Length: %d\r\n"
+                              "Connection: close\r\n\r\n",
+                              bytes_read);
+
+    send(conn->accepted_fd, header, header_len, MSG_NOSIGNAL);
+    send(conn->accepted_fd, buffer, bytes_read, MSG_NOSIGNAL);
+
     close(conn->accepted_fd);
-
+    free(request->endpoint);
+    free(request);
   } else if (strncmp(method, "POST", method_len) == 0) {
     char *start = strstr(conn->received, "Content-Length: ");
 
@@ -173,7 +173,7 @@ void parser(connection *conn) {
   }
 }
 
-connection *listener(int socket_fd) {
+void listener(int socket_fd) {
   static char received[BUFFER_SIZE];
   struct sockaddr_in client_addr = {};
   socklen_t client_addr_len = sizeof(client_addr);
@@ -203,12 +203,13 @@ connection *listener(int socket_fd) {
     }
 
     for (int i = 0; i < nfds; i++) {
+      int client_fd = events[i].data.fd;
       if (events[i].data.fd == socket_fd) {
         accepted_fd = accept4(socket_fd, (struct sockaddr *)&client_addr,
                               &client_addr_len, SOCK_NONBLOCK);
         if (accepted_fd == -1) {
           perror("ACCEPT");
-          return NULL;
+          return;
         }
         ready_fds.data.fd = accepted_fd;
         ready_fds.events = EPOLLIN | EPOLLHUP;
@@ -218,23 +219,25 @@ connection *listener(int socket_fd) {
           exit(-1);
         }
       } else if (events[i].events & EPOLLIN) {
-        int bytes_received = recv(accepted_fd, &received, BUFFER_SIZE - 1, 0);
+        int bytes_received = recv(client_fd, &received, BUFFER_SIZE - 1, 0);
         if (bytes_received <= 0) {
           perror("RECEIVED");
-          close(accepted_fd);
+          close(client_fd);
+          continue;
         }
         connection *conn = malloc(sizeof(connection));
         if (!conn)
-          return NULL;
+          continue;
         received[bytes_received] = '\0';
         snprintf(conn->received, sizeof(conn->received), "%s", received);
-        conn->accepted_fd = accepted_fd;
+        conn->accepted_fd = client_fd;
         conn->bytes_received = bytes_received;
-        return conn;
-
+        parser(conn);
+        free(conn);
       } else if (events[i].events & EPOLLHUP) {
-        close(accepted_fd);
-        return NULL;
+        epoll_ctl(epollfd, EPOLL_CTL_DEL, client_fd, &ready_fds);
+        close(client_fd);
+        return;
       }
     }
   }
@@ -257,17 +260,12 @@ int main() {
     perror("BIND");
     return 1;
   }
-  if (listen(socket_fd, 0) == -1) {
+  if (listen(socket_fd, 128) == -1) {
     perror("LISTEN");
     return 1;
   }
 
   printf("Listening on port %d\n", ntohs(internet_socket.sin_port));
-  while (1) {
-    connection *conn = listener(socket_fd);
-    if (!conn)
-      return -1;
-    parser(conn);
-  }
+  listener(socket_fd);
   return 0;
 }
