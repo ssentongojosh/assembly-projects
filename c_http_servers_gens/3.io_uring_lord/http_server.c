@@ -6,6 +6,7 @@
 #include <liburing.h>
 #include <liburing/io_uring.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,7 @@
 char buffer[BUFFER_SIZE];
 int bytes_read = 0;
 typedef struct connection {
-  char received[BUFFER_SIZE];
+  char *received;
   int accepted_fd;
   int bytes_received;
 } connection;
@@ -39,12 +40,28 @@ typedef struct client_request {
 
 struct io_uring ring;
 
+#define EVENT_TYPE_SEND 2
+#define EVENT_TYPE_CLOSE 3
+
 struct request {
   int event_type;
-  int iovec_count;
   int client_socket;
-  struct iovec iov[];
+  char *out;
+  int out_len;
+  int out_off;
+  int out_owned;
+  char buf[BUFFER_SIZE];
 };
+static struct request accept_req = {.event_type = EVENT_TYPE_ACCEPT};
+
+static struct io_uring_sqe *get_sqe() {
+  struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+  if (!sqe) {
+    io_uring_submit(&ring);
+    sqe = io_uring_get_sqe(&ring);
+  }
+  return sqe;
+}
 
 void get_endpoint(connection *conn, client_request *request) {
   char *start;
@@ -56,11 +73,9 @@ void get_endpoint(connection *conn, client_request *request) {
   char *end = strstr(start, " ");
 
   if (end == NULL) {
-    printf("Malformed Request\n");
     return;
   }
   int endpoint_len = (end - start) + 1;
-  printf("Length of endpoint: %d\n", endpoint_len);
 
   request->endpoint = strndup(start, end - start);
 }
@@ -77,12 +92,9 @@ void stripped_string(char character, char *string) {
 }
 void get_handler(char *path) {
   bytes_read = 0;
-  printf("Endpoint path requested: %s\n", path);
   stripped_string('/', path);
-  printf("stripped endpoint path: %s\n", path);
-  printf("length of stripped endpoint: %lu\n", strlen(path));
   if (strncmp(path, "", 1) == 0) {
-    FILE *file = fopen("index.html", "r");
+    FILE *file = fopen("../../index.html", "r");
     if (file == NULL) {
       perror("FILE OPEN");
       return;
@@ -109,26 +121,76 @@ void post_handler(client_request *request) {
     FILE *file = fopen("upload/new_user_file", "w");
     int bytes_written =
         fwrite(request->body, sizeof(char), request->content_length, file);
-    printf("Bytes written to file: %d\n", bytes_written);
     fclose(file);
   }
 }
 
-void parser(connection *conn) {
-  int method_len = 4;
-  char method[method_len + 1];
-  snprintf(method, method_len + 1, "%.*s", method_len, conn->received);
-  printf("Request Method: %s\n", method);
-  if (strncmp(method, "GET ", method_len) == 0) {
-    client_request *request = calloc(1, sizeof(client_request));
-    request->method = method;
-    get_endpoint(conn, request);
-    if (!request->endpoint) {
-      close(conn->accepted_fd);
-      free(request);
-      return;
+char *index_response = NULL;
+int index_response_len = 0;
+
+static const char not_found[] =
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+int load_index(void) {
+  FILE *file = fopen("index.html", "rb");
+  if (!file) {
+    perror("INDEX OPEN");
+    return -1;
+  }
+  fseek(file, 0, SEEK_END);
+  long size = ftell(file);
+  rewind(file);
+
+  char header[256];
+  int header_len = snprintf(header, sizeof(header),
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: text/html\r\n"
+                            "Content-Length: %ld\r\n"
+                            "Connection: close\r\n\r\n",
+                            size);
+
+  index_response = malloc(header_len + size);
+  if (!index_response) {
+    fclose(file);
+    return -1;
+  }
+  memcpy(index_response, header, header_len);
+  if (fread(index_response + header_len, 1, size, file) != (size_t)size) {
+    perror("INDEX READ");
+    fclose(file);
+    return -1;
+  }
+  fclose(file);
+  index_response_len = header_len + size;
+  return 0;
+}
+
+int parser(connection *conn, struct request *req) {
+  if (strncmp(conn->received, "GET ", 4) == 0) {
+    char method[5];
+    snprintf(method, sizeof(method), "%.4s", conn->received);
+    client_request request = {0};
+    request.method = method;
+    get_endpoint(conn, &request);
+    if (!request.endpoint)
+      return -1;
+
+    if (strcmp(request.endpoint, "/") == 0) {
+      free(request.endpoint);
+      req->out = index_response;
+      req->out_len = index_response_len;
+      req->out_owned = 0;
+      return 0;
     }
-    get_handler(request->endpoint);
+
+    get_handler(request.endpoint);
+    free(request.endpoint);
+
+    if (bytes_read <= 0) {
+      req->out = (char *)not_found;
+      req->out_len = sizeof(not_found) - 1;
+      req->out_owned = 0;
+      return 0;
+    }
 
     char header[256];
     int header_len = snprintf(header, sizeof(header),
@@ -137,33 +199,32 @@ void parser(connection *conn) {
                               "Content-Length: %d\r\n"
                               "Connection: close\r\n\r\n",
                               bytes_read);
+    char *out = malloc(header_len + bytes_read);
+    if (!out)
+      return -1;
+    memcpy(out, header, header_len);
+    memcpy(out + header_len, buffer, bytes_read);
+    req->out = out;
+    req->out_len = header_len + bytes_read;
+    req->out_owned = 1;
+    return 0;
 
-    send(conn->accepted_fd, header, header_len, MSG_NOSIGNAL);
-    send(conn->accepted_fd, buffer, bytes_read, MSG_NOSIGNAL);
-
-    close(conn->accepted_fd);
-    free(request->endpoint);
-    free(request);
-  } else if (strncmp(method, "POST", method_len) == 0) {
+  } else if (strncmp(conn->received, "POST", 4) == 0) {
     char *start = strstr(conn->received, "Content-Length: ");
 
     if (!start) {
-      printf("Request missing content length header\n");
-      return;
+      return -1;
     }
     char *body_start = strstr(conn->received, "\r\n\r\n");
     if (!body_start) {
-      printf("Request incomplete\n");
-      return;
+      return -1;
     }
     body_start = body_start + 4;
     int header_length = body_start - conn->received;
     char *length = start + 16;
     strsep(&length, "\r");
     int content_length = strtol(start + 16, NULL, 10);
-    printf("content-length: %d\n", content_length);
     int body_bytes_received = conn->bytes_received - header_length;
-    printf("Body Bytes received: %d\n", body_bytes_received);
 
     int stream_passes = 1;
     while (body_bytes_received < content_length) {
@@ -173,116 +234,129 @@ void parser(connection *conn) {
                BUFFER_SIZE - 1 - conn->bytes_received, 0);
       if (received <= 0) {
         perror("[POST] RECEIVED");
-        return;
+        return -1;
       }
       conn->bytes_received += received;
       body_bytes_received = conn->bytes_received - header_length;
       stream_passes += 1;
     }
-    printf("Number of stream passes: %d\n\n", stream_passes);
     conn->received[conn->bytes_received] = '\0';
-    printf("Received %d bytes\n\n", conn->bytes_received);
     client_request *request = malloc(sizeof(client_request));
+    char method[5];
+    snprintf(method, sizeof(method), "%.4s", conn->received);
+
     request->method = method;
     get_endpoint(conn, request);
     request->content_length = content_length;
     request->body = body_start + 4;
     post_handler(request);
+    
   }
+  return -1;
 }
 
-int add_read_request(int client_socket) {
-  struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
-  struct request *req = malloc(sizeof(*req) + sizeof(struct iovec));
-  req->iov[0].iov_base = malloc(BUFFER_SIZE);
+static void queue_send(struct request *req) {
+  req->event_type = EVENT_TYPE_SEND;
+  struct io_uring_sqe *sqe = get_sqe();
+  io_uring_prep_send(sqe, req->client_socket, req->out + req->out_off,
+                     req->out_len - req->out_off, MSG_NOSIGNAL);
+  io_uring_sqe_set_data(sqe, req);
+}
+
+static void queue_close(struct request *req) {
+  req->event_type = EVENT_TYPE_CLOSE;
+  struct io_uring_sqe *sqe = get_sqe();
+  io_uring_prep_close(sqe, req->client_socket);
+  io_uring_sqe_set_data(sqe, req);
+}
+
+void add_read_request(int client_socket) {
+  struct request *req = malloc(sizeof(*req));
+  if (!req) {
+    close(client_socket);
+    return;
+  }
   req->event_type = EVENT_TYPE_READ;
   req->client_socket = client_socket;
-  req->iov[0].iov_len = BUFFER_SIZE - 1;
-  memset(req->iov[0].iov_base, 0, BUFFER_SIZE);
-  io_uring_prep_readv(sqe, client_socket, &req->iov[0], 1, 0);
+  req->out = NULL;
+  req->out_len = 0;
+  req->out_off = 0;
+  req->out_owned = 0;
+  struct io_uring_sqe *sqe = get_sqe();
+  io_uring_prep_read(sqe, client_socket, req->buf, BUFFER_SIZE - 1, 0);
   io_uring_sqe_set_data(sqe, req);
-  io_uring_submit(&ring);
-  return 0;
 }
 
-int add_accept_request(int socket_fd) {
-  struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+void add_accept_request(int socket_fd) {
+  struct io_uring_sqe *sqe = get_sqe();
   io_uring_prep_accept(sqe, socket_fd, NULL, NULL, 0);
-  struct request *req = malloc(sizeof(struct request));
-  req->event_type = EVENT_TYPE_ACCEPT;
-  io_uring_sqe_set_data(sqe, req);
-  io_uring_submit(&ring);
-
-  return 0;
+  io_uring_sqe_set_data(sqe, &accept_req);
 }
 
 void listener(int socket_fd) {
-
-  struct io_uring_cqe *cqe;
   add_accept_request(socket_fd);
 
   while (1) {
+    io_uring_submit_and_wait(&ring, 1);
 
-    int ret = io_uring_wait_cqe(&ring, &cqe);
+    struct io_uring_cqe *cqe;
+    unsigned head, count = 0;
+    io_uring_for_each_cqe(&ring, head, cqe) {
+      count++;
+      struct request *req = io_uring_cqe_get_data(cqe);
+      int res = cqe->res;
 
-    if (ret < 0) {
-      perror("IORING_CQE_WAIT_ERROR");
-      continue;
-    }
-    struct request *req = (struct request *)cqe->user_data;
-    int res = cqe->res;
-    io_uring_cqe_seen(&ring, cqe);
+      switch (req->event_type) {
+      case EVENT_TYPE_ACCEPT:
+        add_accept_request(socket_fd);
+        if (res >= 0)
+          add_read_request(res);
+        break;
 
-    if (res < 0) {
-      fprintf(stderr, "%s\n", strerror(-res));
-      if (req->event_type == EVENT_TYPE_READ) {
-        close(req->client_socket);
-        free(req->iov[0].iov_base);
+      case EVENT_TYPE_READ: {
+        if (res <= 0) {
+          queue_close(req);
+          break;
+        }
+        req->buf[res] = '\0';
+        connection conn = {req->buf, req->client_socket, res};
+        if (parser(&conn, req) == 0)
+          queue_send(req);
+        else
+          queue_close(req);
+        break;
       }
-      free(req);
 
-      continue;
-    }
+      case EVENT_TYPE_SEND:
+        if (res > 0 && req->out_off + res < req->out_len) {
+          req->out_off += res;
+          queue_send(req);
+          break;
+        }
+        if (req->out_owned)
+          free(req->out);
+        queue_close(req);
+        break;
 
-    switch (req->event_type) {
-    case EVENT_TYPE_ACCEPT:
-      add_accept_request(socket_fd);
-      add_read_request(res);
-      free(req);
-      break;
-    case EVENT_TYPE_READ:
-      if (!res) {
-
-        fprintf(stderr, "Empty Request\n");
-        close(req->client_socket);
-        free(req->iov[0].iov_base);
+      case EVENT_TYPE_CLOSE:
         free(req);
         break;
       }
-      connection *conn = malloc(sizeof(connection));
-      if (!conn)
-        continue;
-      conn->accepted_fd = req->client_socket;
-      conn->bytes_received = res;
-      memcpy(conn->received, req->iov[0].iov_base, res);
-      conn->received[res] = '\0';
-      parser(conn);
-      free(conn);
-      free(req->iov[0].iov_base);
-      free(req);
-
-      break;
     }
+    io_uring_cq_advance(&ring, count);
   }
 }
-
 int main() {
+  signal(SIGPIPE, SIG_IGN);
+  if (load_index() == -1)
+    return 1;
   int socket_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
   if (socket_fd == -1) {
     perror("SOCKET");
     return 1;
   }
-
+  int one = 1;
+  setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   uint16_t network_port = htons(8082);
   struct sockaddr_in internet_socket = {.sin_addr = {.s_addr = INADDR_ANY},
                                         .sin_port = network_port,

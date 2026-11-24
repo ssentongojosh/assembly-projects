@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <signal.h>
 
 #define BUFFER_SIZE 8912
 #define MAX_EVENTS 10
@@ -39,11 +40,9 @@ void get_endpoint(connection *conn, client_request *request) {
   char *end = strstr(start, " ");
 
   if (end == NULL) {
-    printf("Malformed Request\n");
     return;
   }
   int endpoint_len = (end - start) + 1;
-  printf("Length of endpoint: %d\n", endpoint_len);
   request->endpoint = strndup(start, end - start);
 }
 
@@ -58,12 +57,9 @@ void stripped_string(char character, char *string) {
   string[j] = '\0';
 }
 void get_handler(char *path) {
-  printf("Endpoint path requested: %s\n", path);
   stripped_string('/', path);
-  printf("stripped endpoint path: %s\n", path);
-  printf("length of stripped endpoint: %lu\n", strlen(path));
   if (strncmp(path, "", 1) == 0) {
-    FILE *file = fopen("index.html", "r");
+    FILE *file = fopen("../../index.html", "r");
     if (file == NULL) {
       perror("FILE OPEN");
       return;
@@ -90,16 +86,53 @@ void post_handler(client_request *request) {
     FILE *file = fopen("upload/new_user_file", "w");
     int bytes_written =
         fwrite(request->body, sizeof(char), request->content_length, file);
-    printf("Bytes written to file: %d\n", bytes_written);
     fclose(file);
   }
+}
+
+char *index_response = NULL;
+int index_response_len = 0;
+
+static const char not_found[] =
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+int load_index(void) {
+  FILE *file = fopen("index.html", "rb");
+  if (!file) {
+    perror("INDEX OPEN");
+    return -1;
+  }
+  fseek(file, 0, SEEK_END);
+  long size = ftell(file);
+  rewind(file);
+
+  char header[256];
+  int header_len = snprintf(header, sizeof(header),
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: text/html\r\n"
+                            "Content-Length: %ld\r\n"
+                            "Connection: close\r\n\r\n",
+                            size);
+
+  index_response = malloc(header_len + size);
+  if (!index_response) {
+    fclose(file);
+    return -1;
+  }
+  memcpy(index_response, header, header_len);
+  if (fread(index_response + header_len, 1, size, file) != (size_t)size) {
+    perror("INDEX READ");
+    fclose(file);
+    return -1;
+  }
+  fclose(file);
+  index_response_len = header_len + size;
+  return 0;
 }
 
 void parser(connection *conn) {
   int method_len = 4;
   char method[method_len + 1];
   snprintf(method, method_len + 1, "%.*s", method_len, conn->received);
-  printf("Request Method: %s\n", method);
 
   if (strncmp(method, "GET ", method_len) == 0) {
     client_request *request = calloc(1, sizeof(client_request));
@@ -110,19 +143,23 @@ void parser(connection *conn) {
       free(request);
       return;
     }
-    get_handler(request->endpoint);
 
-    char header[256];
-    int header_len = snprintf(header, sizeof(header),
-                              "HTTP/1.1 200 OK\r\n"
-                              "Content-Type: text/html\r\n"
-                              "Content-Length: %d\r\n"
-                              "Connection: close\r\n\r\n",
-                              bytes_read);
+    if (strcmp(request->endpoint, "/") == 0) {
+      send(conn->accepted_fd, index_response, index_response_len, MSG_NOSIGNAL);
+    } else {
+      get_handler(request->endpoint);
 
-    send(conn->accepted_fd, header, header_len, MSG_NOSIGNAL);
-    send(conn->accepted_fd, buffer, bytes_read, MSG_NOSIGNAL);
+      char header[256];
+      int header_len = snprintf(header, sizeof(header),
+                                "HTTP/1.1 200 OK\r\n"
+                                "Content-Type: text/html\r\n"
+                                "Content-Length: %d\r\n"
+                                "Connection: close\r\n\r\n",
+                                bytes_read);
 
+      send(conn->accepted_fd, header, header_len, MSG_NOSIGNAL);
+      send(conn->accepted_fd, buffer, bytes_read, MSG_NOSIGNAL);
+    }
     close(conn->accepted_fd);
     free(request->endpoint);
     free(request);
@@ -130,12 +167,10 @@ void parser(connection *conn) {
     char *start = strstr(conn->received, "Content-Length: ");
 
     if (!start) {
-      printf("Request missing content length header\n");
       return;
     }
     char *body_start = strstr(conn->received, "\r\n\r\n");
     if (!body_start) {
-      printf("Request incomplete\n");
       return;
     }
     body_start = body_start + 4;
@@ -143,9 +178,7 @@ void parser(connection *conn) {
     char *length = start + 16;
     strsep(&length, "\r");
     int content_length = strtol(start + 16, NULL, 10);
-    printf("content-length: %d\n", content_length);
     int body_bytes_received = conn->bytes_received - header_length;
-    printf("Body Bytes received: %d\n", body_bytes_received);
 
     int stream_passes = 1;
     while (body_bytes_received < content_length) {
@@ -161,9 +194,7 @@ void parser(connection *conn) {
       body_bytes_received = conn->bytes_received - header_length;
       stream_passes += 1;
     }
-    printf("Number of stream passes: %d\n\n", stream_passes);
     conn->received[conn->bytes_received] = '\0';
-    printf("Received %d bytes\n\n", conn->bytes_received);
     client_request *request = malloc(sizeof(client_request));
     request->method = method;
     get_endpoint(conn, request);
@@ -209,7 +240,7 @@ void listener(int socket_fd) {
                               &client_addr_len, SOCK_NONBLOCK);
         if (accepted_fd == -1) {
           perror("ACCEPT");
-          return;
+          continue;
         }
         ready_fds.data.fd = accepted_fd;
         ready_fds.events = EPOLLIN | EPOLLHUP;
@@ -225,15 +256,12 @@ void listener(int socket_fd) {
           close(client_fd);
           continue;
         }
-        connection *conn = malloc(sizeof(connection));
-        if (!conn)
-          continue;
+        static connection conn;
         received[bytes_received] = '\0';
-        snprintf(conn->received, sizeof(conn->received), "%s", received);
-        conn->accepted_fd = client_fd;
-        conn->bytes_received = bytes_received;
-        parser(conn);
-        free(conn);
+        snprintf(conn.received, sizeof(conn.received), "%s", received);
+        conn.accepted_fd = client_fd;
+        conn.bytes_received = bytes_received;
+        parser(&conn);
       } else if (events[i].events & EPOLLHUP) {
         epoll_ctl(epollfd, EPOLL_CTL_DEL, client_fd, &ready_fds);
         close(client_fd);
@@ -244,12 +272,16 @@ void listener(int socket_fd) {
 }
 
 int main() {
+
+  load_index();
+  signal(SIGPIPE, SIG_IGN);
   int socket_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
   if (socket_fd == -1) {
     perror("SOCKET");
     return 1;
   }
-
+  int one = 1;
+  setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   uint16_t network_port = htons(8082);
   struct sockaddr_in internet_socket = {.sin_addr = {.s_addr = INADDR_ANY},
                                         .sin_port = network_port,
