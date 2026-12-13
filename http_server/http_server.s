@@ -45,6 +45,31 @@ _start:
     # Create socket
     # int socket(int domain, int type, int protocol) returns a file descriptor of the new socket
     # if successful, socket is created and exists in AF but has no address assigned to it
+    # A socket is an abstraction (interface) provided by the OS to support multiple communication 
+    # technologies with a few reusable system exposed API functions like socket, receive, sendfile and close
+    # A socket can be thought of as an endpoint for communication between applications that the OS returns to 
+    # the application.
+    # The OS just simply return a socket file endpoint that you use to send and receive information between two process
+    # over the network, over Bluetooth or on the same machine through the kernel.
+    # As the programmer, you dont have to handle the low-level addressing and networking operations 
+    # but rather all you do is tell the OS the address family (domain) your desired endpoint belongs to and the
+    # OS handles the rest for you. for example, if you wish to write a client application that communicates with a server
+    # ,all you do is specify the address family as AF_INET or AF_INET6 for IPV4/IPV6 communication. When you later
+    # call sendfile() the OS handles , routing, ARP or NDP (basically the entire network stack operations) on your behalf.
+    # If it was communication that was to happen between two process on the same machine, then you would specify
+    # the domain as AF_UNIX and the OS would manage kernel local communication for you. if it is communication between a laptop 
+    # and a speaker, then you would set the domain to AF_BLUETOOTH and the OS would manage the 
+    # Bluetooth stack, device discovery, link establishment and radio transmission for you when you .
+    # You can therefore think of the domain (address family) as a communication family that informs the OS of the 
+    # addressing and communication mechanisms a particular socket supports. 
+    # The socket type specifies the behaviour of the communication channel. For example,one socket type is SOCK_STREAM which
+    # dictates that the data transferred is sent as a continous stream of ordered bytes but with no guarantee of the 
+    # the borders of the data preserved and with assured delivery of all data guaranteed.The protocol specifies the rules the communicating
+    # endpoints must follow such as how to establish the communication, how to terminate it, how to format the data sent,how 
+    # to detect errros how to handle lost data and so on. If the protocol is set to zero, the OS looks at teh first two parameters
+    # and selects the appropriate protocol. But I advice to be explicit of the protocol you want putting it in in_addr_t
+    # that the protocol must align with the behaviour of the socket type and the communication family. For example
+    # the protocol for socket type SOCK_STREAM is TCP. 
 
     mov rdi, 2               # domain = AF_INET (ipv4 internet protocols)
 
@@ -516,8 +541,8 @@ listening_on_socket:
     .string "*** listening on port 8080 ***\n\n"
 .equ listen_message, . - listening_on_socket
 requested_time:
-    .quad 1
-    .long 0
+    .quad 0
+    .quad 0500000000
 client_addr:
 
     .zero 16
