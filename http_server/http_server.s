@@ -69,7 +69,10 @@ _start:
     # to detect errros how to handle lost data and so on. If the protocol is set to zero, the OS looks at teh first two parameters
     # and selects the appropriate protocol. But I advice to be explicit of the protocol you want putting it in in_addr_t
     # that the protocol must align with the behaviour of the socket type and the communication family. For example
-    # the protocol for socket type SOCK_STREAM is TCP. 
+    # the protocol for socket type SOCK_STREAM is TCP. TCP specifies that the connection is established through a TCP 3 handshake
+    # and bytes are numbered with sequence numbers to ensure the receiving endpoint can put them back in their rigth order 
+    # and ensures that more data is sent only when receipient of ealier data has been acknowledged. If any data is lost long
+    # the way, TCP ensures that it is retransmitted. 
 
     mov rdi, 2               # domain = AF_INET (ipv4 internet protocols)
 
@@ -79,9 +82,24 @@ _start:
 
     mov rax, 41              # socket syscall number
 
-    syscall
+    syscall                  # request OS to execute operation on our behalf and put result in rax register
 
-    mov r15, rax             # store listening socket File Descriptor for use when calling listen
+    mov r15, rax  
+
+    call check_error
+
+# preparing to call setsockopt passing it the SOCKREUSEADDR param such that the port address is available for reuse 
+# when the server restarts 
+# setsockopt(socket, level , option_name, *opt_value, opt_len)
+    mov rdi, r15
+    mov rsi, 1 
+    mov rdx, 2 
+    lea r10, [rip + opt_value]
+    mov r8, OFFSET opt_value_len
+    mov rax, 54
+    syscall
+    # store listening socket File Descriptor for use when calling listen (because rax is often used and 
+# we dont want to risk having our socket endpoint (file descriptor over written) 
 
     xor rsi,rsi
 
@@ -94,10 +112,10 @@ _start:
     call write 
 
     call sleep
-    # Bind socket to address
+    # Bind socket to IP address and port 
     # int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 
-    mov rdi, r15             # sockfd = socket(...) whatever socket returned
+    mov rdi, r15             # remember we copied rax (which contained the sockfd created and returned by the OS) into r15 so sockfd = socket(...) whatever socket returned
 
     lea rsi, [rip + sockaddr_struct] # this is a relative address resolution returning address of the sockaddr_struct
 
@@ -106,6 +124,8 @@ _start:
     mov rax, 49              # bind syscall
 
     syscall
+
+    call check_error
 
 
     lea rsi, [rip + listening_on_socket]
@@ -126,8 +146,24 @@ _start:
 
     syscall
 
+    call check_error
+
 
     jmp accept_loop
+
+check_error:
+    cmp rax, -1 
+    je exit 
+    ret
+
+exit:
+    lea rdi, [rip + exit_message]
+    mov rsi, OFFSET exit_msg_len 
+    call write
+    mov rdi, -1 
+    mov rax, 60
+    syscall
+
 sleep:
     
     #sleep 
@@ -154,9 +190,9 @@ accept_loop:
 
     mov rdx, [rip + addr_len]
 
-    syscall
+    syscall                  # the accept syscall is blocking and therefore the process halts here until a connection is made to it. 
 
-    mov r14, rax             # store client socket FD
+    mov r14, rax             # store client socket FD returned by OS into r14 
 
 
     # Fork to handle client concurrently
@@ -509,40 +545,6 @@ write:
     ret
 
 
-# Data structures
-#
-# struct sockaddr  {
-# sa_family_t sa_family;
-# char        sa_data[14];
-# }
-
-sockaddr_struct:
-
-    .word 2                          # sin_family =  AF_INET (ipv4)
-
-    .word 0x901F                     # sin_port =  8080 (big endian/ network byte order)
-
-    .long 0                          # sin_addr = INADDR_ANY (which is (in_addr_t) 0x00000000 ) or simply 0.0.0.0
-
-    .zero 8                          # sin_zero = 0
-.equ socklen_t, . - sockaddr_struct  # calculate length of this sockaddr structure
-
-welcome_message:
-    .string "*** Starting Http Server ***\n\n"
-
-.equ message_length, . - welcome_message
-create_socket:
-    .string "*** Creating Socket .... ***\n"
-.equ socket_message, . - create_socket
-bind_to_socket:
-    .string "*** Binding to created Socket .... ***\n"
-.equ bind_message, . - bind_to_socket
-listening_on_socket:
-    .string "*** listening on port 8080 ***\n\n"
-.equ listen_message, . - listening_on_socket
-requested_time:
-    .quad 0
-    .quad 0500000000
 client_addr:
 
     .zero 16
@@ -575,3 +577,44 @@ file:
 http_response:
 
     .string "HTTP/1.0 200 OK\r\n\r\n"
+
+# Data structures
+#
+# struct sockaddr  {
+# sa_family_t sa_family;
+# char        sa_data[14];
+# }
+
+sockaddr_struct:
+    .word 2                          # sin_family =  AF_INET (ipv4)
+
+    .word 0x901F                     # sin_port =  8080 (big endian/ network byte order)
+
+    .long 0                          # sin_addr = INADDR_ANY (which is (in_addr_t) 0x00000000 ) or simply 0.0.0.0
+
+    .zero 8                          # sin_zero = 0  # zero padding to keep the struct 16 bytes
+.equ socklen_t, . - sockaddr_struct  # calculate length of this sockaddr structure
+
+welcome_message:
+    .string "*** Starting Http Server ***\n\n"
+
+.equ message_length, . - welcome_message
+create_socket:
+    .string "*** Creating Socket .... ***\n"
+.equ socket_message, . - create_socket
+bind_to_socket:
+    .string "*** Binding to created Socket .... ***\n"
+.equ bind_message, . - bind_to_socket
+listening_on_socket:
+    .string "*** listening on port 8080 ***\n\n"
+.equ listen_message, . - listening_on_socket
+exit_message:
+    .string "Error occured ....\n\n"
+.equ exit_msg_len, . - exit_message
+requested_time:
+    .quad 0
+    .quad 0500000000
+
+opt_value:
+    .long 1
+.equ opt_value_len, . - opt_value
