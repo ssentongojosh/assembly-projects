@@ -142,11 +142,18 @@ _start:
 
     mov rdi, r15
 
-    mov rsi, 0
+    mov rsi, 128
 
     syscall
 
     call check_error
+
+    mov rax, 13 
+    mov rdi, 17 
+    lea rsi, [rip + sigaction]
+    mov rdx, 0 
+    mov r10, 8 
+    syscall
 
 
     jmp accept_loop
@@ -618,3 +625,10 @@ requested_time:
 opt_value:
     .long 1
 .equ opt_value_len, . - opt_value
+
+sigaction:
+    .quad 1
+    .quad 0 
+    .long 0 
+    .long 0 
+    .quad 0 
