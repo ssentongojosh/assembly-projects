@@ -134,8 +134,7 @@ _start:
 
     call write 
 
-    call sleep 
-
+    call sleep l
     # Start listening 
 
     mov rax, 50              # listen syscall
@@ -147,7 +146,12 @@ _start:
     syscall
 
     call check_error
-
+# calling sigaction to explicitly ignore child processes that exit and become zombies. By setting the handler of the 
+# signal SIGCHLD to ignore, the child's  process table  entry is immediately cleared by the kernel without parent calling 
+# having to call wait or waitpid. This prevents zombie processes from piling up which when they become considerably many 
+# use up all available processes table entries which teh operating system uses to track processes states. Processes that dont
+# have a process entry in this table can not be tracked by the OS and hence cannto be assigned CPU time making the 
+# entire system to fail when creating new processes
     mov rax, 13 
     mov rdi, 17 
     lea rsi, [rip + sigaction]
@@ -159,8 +163,8 @@ _start:
     jmp accept_loop
 
 check_error:
-    cmp rax, -1 
-    je exit 
+    cmp rax, 0 
+    jl exit 
     ret
 
 exit:
@@ -188,20 +192,24 @@ sleep:
 accept_loop:
 
     # Accept new client connection
-
+# accept(socket, sockaddr, socklen)
     mov rax, 43              # accept syscall
 
-    mov rdi, r15
+    mov rdi, r15             # pass socket as first argument 
 
-    mov rsi, [rip + client_addr]
+    xor rsi, rsi             # set sockaddr to NULL . We could set this to a pointer to a memory address in bss so that the kernel 
+# could write the ip and port of the connected client for us to read and either log or ip rate limit but that is too much 
+# for a simple server
 
-    mov rdx, [rip + addr_len]
+    xor rdx, rdx            # set socklen to null 
 
     syscall                  # the accept syscall is blocking and therefore the process halts here until a connection is made to it. 
 
-    mov r14, rax             # store client socket FD returned by OS into r14 
+    mov r14, rax            # store client socket FD returned by OS into r14
 
+    cmp r14, 0 
 
+    jl accept_loop
     # Fork to handle client concurrently
 
     mov rax, 57              # fork syscall
@@ -212,6 +220,7 @@ accept_loop:
     cmp rax, 0
 
     je child_process
+    jl accept_loop
 
     jmp parent_process
 
@@ -551,15 +560,6 @@ write:
 
     ret
 
-
-client_addr:
-
-    .zero 16
-
-
-addr_len:
-
-    .zero 16
 
 
 .section .bss
