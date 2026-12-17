@@ -209,7 +209,7 @@ accept_loop:
 
     cmp r14, 0 
 
-    jl accept_loop
+    jl accept_loop          # if accept returns negative value, then error occured, jump back to loop 
     # Fork to handle client concurrently
 
     mov rax, 57              # fork syscall
@@ -217,13 +217,23 @@ accept_loop:
     syscall
 
 
-    cmp rax, 0
+    cmp rax, 0              # if zero, then a child process was successfuly created. there are two processes at this point. 
+  # a cild and a parent. two contexts. The kernel must therefore return to both. So teh kernel sets the rax of the child to zero and the rax value
+  # of the parent to the process id of its created child. this is how the parent can be able to talk with its child through signaling syscalls like 
+  #  kill, wait. if the child process is unsuccessfuly created , then the parent rax return value is negative. And you must knwo that after this syscall
+  #  returns , the two processes continue together on teh next instruction 
 
-    je child_process
-    jl accept_loop
+    je child_process     
+    jl close_socket
 
     jmp parent_process
 
+close_socket:
+   mov rdi, r14 
+   mov rax, 3 
+   syscall
+
+   jmp accept_loop
 
 parent_process:
 
