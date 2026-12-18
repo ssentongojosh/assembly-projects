@@ -250,7 +250,7 @@ parent_process:
 
 child_process:
 
-    # Child closes listening socket
+    # Child closes parents listening socket
 
     mov rax, 3               # close syscall
 
@@ -263,9 +263,9 @@ child_process:
 
     mov rdi, r14
 
-    lea rsi, [rip + http_request]
+    lea rsi, [rip + http_method]
 
-    mov rdx, 512
+    mov rdx, OFFSET http_method_len 
 
     mov rax, 0               # read syscall
 
@@ -275,15 +275,19 @@ child_process:
 
 
     # Determine request type
+    mov eax, 0x20544547     # this hex value for "GET " in little endian order
 
-    cmp byte ptr [rip + http_request], 'G'
+    cmp  [rip + http_method], eax 
 
     je get_request
 
-    cmp byte ptr [rip + http_request], 'P'
+    mov eax, 0x54534f50     # this is hex value for "POST" in little endian order
+
+    cmp  [rip + http_method], eax
 
     je post_request
 
+    jmp exit_child
 
 get_request:
 
@@ -573,11 +577,13 @@ write:
 
 
 .section .bss
-
+http_method:
+    .skip 4 
+.equ http_method_len, .-http_method
 http_request:
 
     .skip 512
-
+.equ http_req_len, .-http_request
 
 content:
 
