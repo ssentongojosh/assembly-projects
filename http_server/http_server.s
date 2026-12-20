@@ -287,7 +287,7 @@ child_process:
 
     je post_request
 
-    jmp exit_child
+    jmp bad_request
 
 get_request:
 
@@ -295,9 +295,11 @@ get_request:
 
     mov rax, 4               # skip "GET "
 
-    mov r11, rax
+    mov rbx, rax
 
-    xor rdi, rdi
+    xor rdi, rdi            # this will act as or counter for writing the request to the file buffer 
+# and also for keeping track of how many bytes of the request path we have written. (maximum is 23 as permissions
+# the size of file buffer)
 
     jmp extract_filename
 
@@ -308,7 +310,7 @@ post_request:
 
     mov rax, 5               # skip "POST "
 
-    mov r11, rax
+    mov rbx, rax
 
     xor rdi, rdi
 
@@ -317,15 +319,27 @@ post_request:
 
 extract_filename:
 
-    lea rbx, [rip + file]
+    lea rbx, [rip + file]           # memory address pointing to file buffer that will hold request path
 
-    lea rdx, [rip + http_request]
+    lea rdx, [rip + http_request]   # memory address of buffer in which http request was written by read syscall 
 
-    cmp byte ptr [rdx + rax], 0x20   # check for space
+    cmp byte ptr [rdx + rax], ' '   # check for space
 
     je filename_extracted
 
-    mov r10b, [rdx + rax]            # copy character
+    cmp byte ptr [rdx + rax], '\0'  # check for null terminator 
+
+    je filename_extracted
+
+    cmp byte ptr [rdx + rax], '\r'  # check for carriage return 
+
+    je filename_extracted 
+
+    cmp rdi, 23                     # check whether buffer size has been fully written to l 
+
+    je handle_url_too_long          
+
+    mov r10b, [rdx + rax]            # copy character from http request buffer to file path buffer through a byte register
 
     mov [rbx + rdi], r10b
 
@@ -333,16 +347,20 @@ extract_filename:
 
     inc rdi
 
-    jmp extract_filename
+    jmp extract_filename              # continue copying until one check passes 
 
+handle_url_too_long:
+    lea rsi, [rip + url_too_long]
+    jmp write
+    jmp exit_child
 
 filename_extracted:
-
-    cmp r11, 4               # check if GET request
+    mov byte ptr [rbx +  rdi + 1],'\0' 
+    cmp rbx, 4               # check if GbET request
 
     je handle_get
 
-    cmp r11, 5               # check if POST request
+    cmp rbx, 5               # check if POST request
 
     je handle_post
 
@@ -447,6 +465,10 @@ handle_post:
 
     lea rdx, [rip + http_request]
 
+handle_bad_request:
+    lea rsi, [rip+bad_request]
+    jmp write 
+    jmp exit_child
 
 find_headers_end:
 
@@ -599,7 +621,11 @@ file:
 
 http_response:
 
-    .string "HTTP/1.0 200 OK\r\n\r\n"
+    .string "HTTP/1.1 200 OK\r\n\r\n"
+bad_request:
+    .string "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 56 \r\nConnection: close\r\n\r\n{"status":400, "details": "Only GET or POST is allowed"}"
+url_too_long:
+    .string "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 56 \r\nConnection: close\r\n\r\n{"status":400, "details": "URI too long. Try again....."}"
 
 # Data structures
 #
