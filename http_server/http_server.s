@@ -134,7 +134,7 @@ _start:
 
     call write 
 
-    call sleep l
+    call sleep 
     # Start listening 
 
     mov rax, 50              # listen syscall
@@ -168,8 +168,8 @@ check_error:
     ret
 
 exit:
-    lea rdi, [rip + exit_message]
-    mov rsi, OFFSET exit_msg_len 
+    lea rsi, [rip + exit_message]
+    mov rdx, OFFSET exit_msg_len 
     call write
     mov rdi, -1 
     mov rax, 60
@@ -263,9 +263,9 @@ child_process:
 
     mov rdi, r14
 
-    lea rsi, [rip + http_method]
+    lea rsi, [rip + http_request]
 
-    mov rdx, OFFSET http_method_len 
+    mov rdx, OFFSET http_req_len 
 
     mov rax, 0               # read syscall
 
@@ -277,17 +277,17 @@ child_process:
     # Determine request type
     mov eax, 0x20544547     # this hex value for "GET " in little endian order
 
-    cmp  [rip + http_method], eax 
+    cmp  [rip + http_request], eax 
 
     je get_request
 
     mov eax, 0x54534f50     # this is hex value for "POST" in little endian order
 
-    cmp  [rip + http_method], eax
+    cmp  [rip + http_request], eax
 
     je post_request
 
-    jmp bad_request
+    jmp handle_bad_request
 
 get_request:
 
@@ -295,7 +295,19 @@ get_request:
 
     mov rax, 4               # skip "GET "
 
-    mov rbx, rax
+    mov r11, rax
+
+    jmp check_leading_slash
+
+post_request:
+    mov rax, 5               # index of the '/' after "POST "
+    mov r11, rax             # 5 = POST
+
+check_leading_slash:
+    lea rdx, [rip + http_request]
+    cmp byte ptr [rdx + rax], '/'
+    jne handle_bad_request   # a request path must start with '/'
+    inc rax                  # skip that single '/'
 
     xor rdi, rdi            # this will act as or counter for writing the request to the file buffer 
 # and also for keeping track of how many bytes of the request path we have written. (maximum is 23 as permissions
@@ -304,22 +316,10 @@ get_request:
     jmp extract_filename
 
 
-post_request:
-
-    # Extract filename from POST request
-
-    mov rax, 5               # skip "POST "
-
-    mov rbx, rax
-
-    xor rdi, rdi
-
-    jmp extract_filename
-
 
 extract_filename:
 
-    lea rbx, [rip + file]           # memory address pointing to file buffer that will hold request path
+    lea rbx, [rip + file ]           # memory address pointing to file buffer that will hold request path
 
     lea rdx, [rip + http_request]   # memory address of buffer in which http request was written by read syscall 
 
@@ -327,13 +327,17 @@ extract_filename:
 
     je filename_extracted
 
-    cmp byte ptr [rdx + rax], '\0'  # check for null terminator 
+    cmp byte ptr [rdx + rax], 0  # check for null terminator 
 
     je filename_extracted
 
     cmp byte ptr [rdx + rax], '\r'  # check for carriage return 
 
     je filename_extracted 
+
+    cmp byte ptr [rdx + rax], '/'
+
+    je reject 
 
     cmp rdi, 23                     # check whether buffer size has been fully written to l 
 
@@ -351,24 +355,39 @@ extract_filename:
 
 handle_url_too_long:
     lea rsi, [rip + url_too_long]
-    jmp write
+    mov rdx, OFFSET req_len 
+    call write
     jmp exit_child
 
 filename_extracted:
-    mov byte ptr [rbx +  rdi + 1],'\0' 
-    cmp rbx, 4               # check if GbET request
+    mov byte ptr [rbx +  rdi], 0
+
+    cmp rdi, 0 
+
+    je handle_get 
+
+    cmp byte ptr [rbx], '.'
+
+    je reject 
+
+    cmp r11, 4               # check if GbET request
 
     je handle_get
 
-    cmp rbx, 5               # check if POST request
+    cmp r11, 5               # check if POST request
 
     je handle_post
 
 handle_get:
 
     # Open file for reading
+    cmp rdi, 0 
+
+    je send_index_file
 
     lea rdi, [rip + file]
+
+open_file:
 
     mov rsi, 0               # O_RDONLY
 
@@ -380,56 +399,78 @@ handle_get:
 
     mov r12, rax
 
+    cmp r12, 0 
 
-    # Read file content
+    jl not_found 
 
-    mov rdi, rax
-
-    lea rsi, [rip + content]
-
-    mov rdx, 256
-
-    mov rax, 0               # read syscall
-
-    syscall
-
-    mov r13, rax             # save bytes read
-
-
-    # Close file
-
-    mov rdi, r12
-
-    mov rax, 3               # close syscall
-
-    syscall
 
 
     # Send HTTP response header
 
     mov rdi, r14
 
-    lea rsi, [rip + http_response]
+    lea rsi, [rip + get_ok_header]
 
-    mov rdx, 19
+    mov rdx, OFFSET get_ok_header_len
 
     mov rax, 1               # write syscall
 
     syscall
 
+
+
+    # calling fstat 
+    #
+    mov rdi, r12
+
+    lea rsi, [rip + stat]
+
+    mov rax, 5 
+
+    syscall
+
+    mov r15, [rip + stat+48]
+
+    xor r13, r13
+
+    jmp sendfile_loop
+ 
+ send_index_file:
+     lea rdi, [rip + index_file]
+
+     jmp open_file
 
     # Send file content
-
+    # sendfile(out_fd, in_fd, offset, count)
+sendfile_loop:
     mov rdi, r14
 
-    lea rsi, [rip + content]
+    mov rsi, r12 
 
-    mov rdx, r13
+    xor rdx, rdx 
 
-    mov rax, 1               # write syscall
+    mov r10, r15
+
+    mov rax, 40        # write syscall
 
     syscall
 
+    add r13, rax
+
+    cmp r15, r13 
+
+    je close_file
+
+    jmp sendfile_loop
+
+
+    # Close file
+close_file:
+    mov rdi, r12
+
+    mov rax, 3               # close syscall
+
+    syscall
 
     # Close client connection
 
@@ -441,6 +482,27 @@ handle_get:
 
     jmp exit_child
 
+not_found:
+    lea rsi, [rip + response_404]
+
+    mov rdx, OFFSET response_404_len
+
+    call write
+
+    jmp exit_child
+
+handle_path_traversal:
+    cmp byte ptr [rdi + 1], '.'
+    je reject
+
+reject:
+    lea rsi, [rip + path_traversal_detected]
+
+    mov rdx,OFFSET req_len
+
+    call write
+
+    jmp exit_child
 
 handle_post:
 
@@ -448,9 +510,10 @@ handle_post:
 
     lea rdi, [rip + file]
 
-    mov rsi, 0x41                    # O_WRONLY | O_CREAT
+    mov rsi, 0x241                    # O_WRONLY | O_CREAT | O_TRUNC 
 
-    mov rdx, 0x1FF                   # file permissions
+    mov rdx, 0x1A4                   # file permissions 644 (rwx-rwx-rwx) 432-432-432 (owner-group-others)
+# owner can read and execute, group and others can only read without execution power 
 
     mov rax, 2                       # open syscall
 
@@ -458,6 +521,9 @@ handle_post:
 
     mov r12, rax
 
+    cmp r12, 0 
+
+    jl handle_post_issue
 
     # Find end of HTTP headers (\r\n\r\n)
 
@@ -465,10 +531,22 @@ handle_post:
 
     lea rdx, [rip + http_request]
 
+    jmp find_headers_end
+
 handle_bad_request:
     lea rsi, [rip+bad_request]
-    jmp write 
+    mov rdx, OFFSET response_404_len
+    call write 
     jmp exit_child
+
+handle_post_issue:
+    lea rsi, [rip + path_traversal_detected]
+
+    mov rdx, OFFSET response_404_len 
+
+    call write
+
+    jmp exit_child 
 
 find_headers_end:
 
@@ -566,7 +644,7 @@ write_content:
 
     lea rsi, [rip + http_response]
 
-    mov rdx, 19
+    mov rdx, OFFSET http_response_len
 
     mov rax, 1                       # write syscall
 
@@ -588,7 +666,7 @@ write:
     # write to terminal 
     # write(uint file_descriptor, char* buffer, size_t count)
 
-    mov rdi, 1 
+    mov rdi, r14
 
     mov rax, 1 
 
@@ -599,12 +677,14 @@ write:
 
 
 .section .bss
+
+
 http_method:
     .skip 4 
 .equ http_method_len, .-http_method
 http_request:
 
-    .skip 512
+    .skip 8192
 .equ http_req_len, .-http_request
 
 content:
@@ -615,17 +695,31 @@ content:
 file:
 
     .skip 24
-
+stat:
+    .skip 144 
 
 .section .data
 
+index_file:
+    .asciz "index.html"
+get_ok_header:
+    .ascii "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+.equ get_ok_header_len, . - get_ok_header
+
 http_response:
 
-    .string "HTTP/1.1 200 OK\r\n\r\n"
+    .ascii "HTTP/1.1 200 OK\r\nContent-Length: 48\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"status\":200, \"Details\":\"Operation Successful\"}"
+.equ http_response_len, .-http_response
 bad_request:
-    .string "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 56 \r\nConnection: close\r\n\r\n{"status":400, "details": "Only GET or POST is allowed"}"
+    .ascii "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 60 \r\nConnection: close\r\n\r\n{\"status\":400, \"details\": \"Only GET or POST is allowed\"}"
 url_too_long:
-    .string "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 56 \r\nConnection: close\r\n\r\n{"status":400, "details": "URI too long. Try again....."}"
+    .ascii "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nContent-Length: 60 \r\nConnection: close\r\n\r\n{\"status\":400, \"details\": \"URI too long. Try again....\"}"
+path_traversal_detected:
+    .ascii "HTTP/1.1 403 Forbidden\r\nContent-Type: application/problem+json\r\nContent-Length: 60 \r\nConnection: close\r\n\r\n{\"status\":403, \"details\": \"Are you trying to hack us????\"}"
+.equ req_len, .-path_traversal_detected
+response_404:
+    .ascii "HTTP/1.1 404 Not Found\r\nContent-Type: application/problem+json\r\nContent-Length: 60 \r\nConnection: close\r\n\r\n{\"status\":404, \"details\": \"That file does not exist......\"}"
+.equ response_404_len, .-response_404
 
 # Data structures
 #
