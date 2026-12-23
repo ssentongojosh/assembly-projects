@@ -1,3 +1,3 @@
 #!/bin/bash
 
-cd ./build && cmake --build . && ./http_server
+cd ./build && cmake --build . && cd .. && ./build/http_server

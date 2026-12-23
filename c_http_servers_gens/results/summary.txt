@@ -1,0 +1,46 @@
+results/baseline_run1.txt:     99%    1.88ms
+results/baseline_run1.txt:Requests/sec:  79515.65
+results/baseline_run1.txt:fds: 4  rss_kb: 2016
+results/baseline_run2.txt:     99%    1.96ms
+results/baseline_run2.txt:Requests/sec:  78998.63
+results/baseline_run2.txt:fds: 4  rss_kb: 2016
+results/baseline_run3.txt:     99%    1.88ms
+results/baseline_run3.txt:Requests/sec:  79431.30
+results/baseline_run3.txt:fds: 4  rss_kb: 2012
+results/baseline_run4.txt:     99%    1.89ms
+results/baseline_run4.txt:Requests/sec:  78570.55
+results/baseline_run4.txt:fds: 4  rss_kb: 2012
+results/baseline_run5.txt:     99%    1.95ms
+results/baseline_run5.txt:Requests/sec:  79523.84
+results/baseline_run5.txt:fds: 4  rss_kb: 2016
+results/epoll_run1.txt:     99%    1.86ms
+results/epoll_run1.txt:Requests/sec:  75536.94
+results/epoll_run1.txt:fds: 5  rss_kb: 2016
+results/epoll_run2.txt:     99%    1.72ms
+results/epoll_run2.txt:Requests/sec:  75710.02
+results/epoll_run2.txt:fds: 5  rss_kb: 2016
+results/epoll_run3.txt:     99%    1.92ms
+results/epoll_run3.txt:Requests/sec:  75808.14
+results/epoll_run3.txt:fds: 5  rss_kb: 2020
+results/epoll_run4.txt:     99%    1.69ms
+results/epoll_run4.txt:Requests/sec:  76188.43
+results/epoll_run4.txt:fds: 5  rss_kb: 2016
+results/epoll_run5.txt:     99%    1.76ms
+results/epoll_run5.txt:Requests/sec:  75800.43
+results/epoll_run5.txt:fds: 5  rss_kb: 2020
+results/uring_run1.txt:     99%    2.79ms
+results/uring_run1.txt:Requests/sec:  67188.84
+results/uring_run1.txt:fds: 5  rss_kb: 2000
+results/uring_run2.txt:     99%    2.00ms
+results/uring_run2.txt:Requests/sec:  74500.60
+results/uring_run2.txt:fds: 5  rss_kb: 2000
+results/uring_run3.txt:     99%    1.91ms
+results/uring_run3.txt:Requests/sec:  74429.69
+results/uring_run3.txt:fds: 5  rss_kb: 2000
+results/uring_run4.txt:     99%    2.17ms
+results/uring_run4.txt:Requests/sec:  74242.49
+results/uring_run4.txt:fds: 5  rss_kb: 2004
+results/uring_run5.txt:    Latency   488.70us  380.42us   8.25ms   82.99%
+results/uring_run5.txt:     99%    1.88ms
+results/uring_run5.txt:Requests/sec:  74340.37
+results/uring_run5.txt:fds: 5  rss_kb: 2004
