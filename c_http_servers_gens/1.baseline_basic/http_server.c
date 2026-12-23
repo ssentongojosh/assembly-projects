@@ -93,7 +93,7 @@ int index_response_len = 0;
 static const char not_found[] =
     "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 int load_index(void) {
-  FILE *file = fopen("../../index.html", "rb");
+  FILE *file = fopen("index.html", "rb");
   if (!file) {
     perror("INDEX OPEN");
     return -1;

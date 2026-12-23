@@ -94,7 +94,7 @@ void get_handler(char *path) {
   bytes_read = 0;
   stripped_string('/', path);
   if (strncmp(path, "", 1) == 0) {
-    FILE *file = fopen("../../index.html", "r");
+    FILE *file = fopen("index.html", "r");
     if (file == NULL) {
       perror("FILE OPEN");
       return;
